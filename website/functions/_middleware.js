@@ -5,7 +5,6 @@
 export async function onRequest(context) {
     const { request, next, env } = context;
     const url = new URL(request.url);
-    const clientKey = request.headers.get('CF-Connecting-IP') || 'unknown';
 
     const TOTP_SECRET = env.TOTP_SECRET;
     const PANIC_ADMIN_TOKEN = env.PANIC_ADMIN_TOKEN;
@@ -17,20 +16,66 @@ export async function onRequest(context) {
         });
     }
 
-    // 0. ADMIN SAFETY SWITCH & CONTROL API (RATE-LIMITED)
+    // 0. PANIC MODE TOGGLE & STATE CHECK (EVERY LOCK CYCLE RESETS ALL SESSIONS)
+    let panicEpoch = 'v1';
     const broadcaster = env.PANIC_BROADCASTER.get(
         env.PANIC_BROADCASTER.idFromName('global-panic')
     );
+    const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
 
-    if (url.pathname === '/panic-toggle' || url.pathname === '/panic-control') {
-        return handleAdminEndpoint(request, url, broadcaster, PANIC_ADMIN_TOKEN, clientKey);
+    if ((url.pathname === '/panic-state' && request.method === 'GET') ||
+        (url.pathname === '/panic-toggle' && request.method === 'POST')) {
+        const adminKey = `admin:${clientIp}`;
+        const preCheck = await checkRateLimit(broadcaster, adminKey, 'check');
+        if (!preCheck.allowed) {
+            return jsonErrorResponse(formatLockoutMessage(preCheck.retryAfterSec), 429, preCheck.retryAfterSec);
+        }
+
+        const authHeader = request.headers.get('Authorization') || '';
+        const expectedAuth = `Bearer ${PANIC_ADMIN_TOKEN}`;
+        if (!constantTimeCompare(authHeader, expectedAuth)) {
+            const failRes = await checkRateLimit(broadcaster, adminKey, 'fail');
+            if (!failRes.allowed) {
+                return jsonErrorResponse(formatLockoutMessage(failRes.retryAfterSec), 429, failRes.retryAfterSec);
+            }
+            return jsonErrorResponse(
+                `Unauthorized. ${failRes.remainingAttempts} attempt${failRes.remainingAttempts === 1 ? '' : 's'} remaining.`,
+                401
+            );
+        }
+
+        await checkRateLimit(broadcaster, adminKey, 'success');
+
+        if (url.pathname === '/panic-state') {
+            const state = await getPanicState(broadcaster);
+            return new Response(JSON.stringify(state), {
+                status: 200,
+                headers: { ...getSecureHeaders(), 'Content-Type': 'application/json' }
+            });
+        }
+
+        const body = await request.json().catch(() => null);
+        if (!body || typeof body !== 'object' ||
+            (typeof body.active !== 'boolean' && !body.features && !body.banner)) {
+            return jsonErrorResponse('Expected JSON body with active, features, or banner.', 400);
+        }
+        const toggleResponse = await broadcaster.fetch('https://panic.internal/toggle', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                active: body.active,
+                features: body.features,
+                banner: body.banner
+            })
+        });
+        return new Response(toggleResponse.body, {
+            status: toggleResponse.status,
+            headers: { ...getSecureHeaders(), 'Content-Type': 'application/json' }
+        });
     }
 
     if (url.pathname === '/safety-switch' || url.pathname === '/safety-switch.html') {
-        const res = await next();
-        const out = new Response(res.body, res);
-        out.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate');
-        return out;
+        return next();
     }
 
     // Static assets and the event stream do not need panic-state or session checks.
@@ -39,55 +84,20 @@ export async function onRequest(context) {
         return next();
     }
 
-    const scope = getRateLimitScope(url.pathname);
-    const evaluation = await evaluateRequest(broadcaster, clientKey, scope);
-    const config = evaluation.config;
-    const rateLimit = evaluation.rateLimit;
-    const isApi = url.pathname.startsWith('/api/');
+    const panicState = await getPanicState(broadcaster);
+    panicEpoch = panicState.epoch;
+    if (!panicState.active) {
+        const disabledResponse = checkFeatureToggle(url.pathname, panicState.features);
+        if (disabledResponse) return disabledResponse;
 
-    // 0a. RATE LIMIT ENFORCEMENT
-    if (!rateLimit.allowed) {
-        const retryAfter = rateLimit.retryAfterSec || 60;
-        const headers = {
-            ...getSecureHeaders(),
-            'Retry-After': String(retryAfter)
-        };
-        if (isApi) {
-            return new Response(JSON.stringify({
-                error: 'Too many requests. Please slow down.',
-                scope: rateLimit.scope,
-                retryAfterSeconds: retryAfter
-            }), {
-                status: 429,
-                headers: { ...headers, 'Content-Type': 'application/json' }
-            });
-        }
-        return new Response(getStatusPageHtml(
-            'Too Many Requests',
-            `You have exceeded the ${escapeHtml(rateLimit.scope || 'site')} rate limit. Please wait ${retryAfter} seconds before trying again.`,
-            429
-        ), { status: 429, headers });
-    }
-
-    // 0b. PER-FEATURE TOGGLES
-    const featureBlock = checkFeatureControls(url.pathname, config);
-    if (featureBlock) {
-        if (isApi) {
-            return new Response(JSON.stringify({ success: false, error: featureBlock }), {
-                status: 503,
-                headers: { ...getSecureHeaders(), 'Content-Type': 'application/json' }
-            });
-        }
-        return new Response(getStatusPageHtml('Feature Unavailable', featureBlock, 503), {
-            status: 503,
-            headers: getSecureHeaders()
-        });
-    }
-
-    const panicEpoch = config.epoch;
-    if (!config.active) {
         const response = await next();
-        return injectBannerIfEnabled(response, config.banner);
+        const contentType = response.headers.get('content-type') || '';
+        if (contentType.includes('text/html') && hasBannerMessage(panicState.banner)) {
+            const bannerResponse = new Response(response.body, response);
+            bannerResponse.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+            return injectBanner(new HTMLRewriter(), panicState.banner).transform(bannerResponse);
+        }
+        return response;
     }
 
     // 1. LOGOUT ROUTER
@@ -114,6 +124,9 @@ export async function onRequest(context) {
         : false;
 
     if (isAuth) {
+        const disabledResponse = checkFeatureToggle(url.pathname, panicState.features);
+        if (disabledResponse) return disabledResponse;
+
         // User is logged in. Let them see the actual website.
         const response = await next();
         const contentType = response.headers.get("content-type") || "";
@@ -131,8 +144,7 @@ export async function onRequest(context) {
             secureResponse.headers.set('Expires', '0');
             secureResponse.headers.set('Surrogate-Control', 'no-store');
             
-            const bannerMarkup = buildBannerHtml(config.banner);
-            let rewriter = new HTMLRewriter().on('head', {
+            const rewriter = new HTMLRewriter().on('head', {
                 element(element) {
                     element.append(`<script>
                         // 1. Cross-Tab Auth Synchronization (Zero Network Overhead)
@@ -158,12 +170,8 @@ export async function onRequest(context) {
                     </script>`, { html: true });
                 }
             });
-            if (bannerMarkup) {
-                rewriter = rewriter.on('body', {
-                    element(element) {
-                        element.prepend(bannerMarkup, { html: true });
-                    }
-                });
+            if (hasBannerMessage(panicState.banner)) {
+                injectBanner(rewriter, panicState.banner);
             }
             return rewriter.transform(secureResponse);
         }
@@ -171,17 +179,22 @@ export async function onRequest(context) {
         return secureResponse; 
     }
 
-    // 3. PROCESS LOGIN FORM SUBMISSION (WITH RATE LIMITING)
+    const loginKey = `login:${clientIp}`;
+
+    // 3. PROCESS LOGIN FORM SUBMISSION
     if (request.method === 'POST' && request.headers.get('content-type')?.includes('form')) {
         try {
             const formData = await request.formData();
             
             if (formData.has('is_totp_login')) {
-                const preCheck = await recordLoginAttempt(broadcaster, clientKey, 'check');
+                const preCheck = await checkRateLimit(broadcaster, loginKey, 'check');
                 if (!preCheck.allowed) {
-                    return new Response(getLoginHtml(`Too many failed attempts. Try again in ${preCheck.retryAfterSec}s.`), {
+                    return new Response(getLoginHtml(formatLockoutMessage(preCheck.retryAfterSec)), {
                         status: 429,
-                        headers: { ...getSecureHeaders(), 'Retry-After': String(preCheck.retryAfterSec) }
+                        headers: {
+                            ...getSecureHeaders(),
+                            'Retry-After': String(preCheck.retryAfterSec)
+                        }
                     });
                 }
 
@@ -192,7 +205,7 @@ export async function onRequest(context) {
                 const isValid = await verifyTOTP(authCode, TOTP_SECRET);
 
                 if (isValid) {
-                    await recordLoginAttempt(broadcaster, clientKey, 'success');
+                    await checkRateLimit(broadcaster, loginKey, 'success');
                     const newSessionToken = await createSessionToken(panicEpoch, SESSION_SECRET);
                     return new Response('Authenticating...', {
                         status: 302,
@@ -203,16 +216,23 @@ export async function onRequest(context) {
                         }
                     });
                 } else {
-                    const failRes = await recordLoginAttempt(broadcaster, clientKey, 'fail');
-                    const msg = !failRes.allowed
-                        ? `Too many failed attempts. Locked for ${failRes.retryAfterSec}s.`
-                        : `Invalid Code. Access Denied.${typeof failRes.remainingAttempts === 'number' ? ` (${failRes.remainingAttempts} attempts left)` : ''}`;
-                    return new Response(getLoginHtml(msg), {
-                        status: failRes.allowed ? 401 : 429,
-                        headers: failRes.allowed
-                            ? getSecureHeaders()
-                            : { ...getSecureHeaders(), 'Retry-After': String(failRes.retryAfterSec) }
-                    });
+                    const failRes = await checkRateLimit(broadcaster, loginKey, 'fail');
+                    if (!failRes.allowed) {
+                        return new Response(getLoginHtml(formatLockoutMessage(failRes.retryAfterSec)), {
+                            status: 429,
+                            headers: {
+                                ...getSecureHeaders(),
+                                'Retry-After': String(failRes.retryAfterSec)
+                            }
+                        });
+                    }
+                    return new Response(
+                        getLoginHtml(`Invalid Code. ${failRes.remainingAttempts} attempt${failRes.remainingAttempts === 1 ? '' : 's'} remaining.`),
+                        {
+                            status: 401,
+                            headers: getSecureHeaders()
+                        }
+                    );
                 }
             }
         } catch (e) {
@@ -221,6 +241,17 @@ export async function onRequest(context) {
     }
 
     // 4. SHOW LOGIN PAGE (WITH STRICT HEADERS)
+    const loginCheck = await checkRateLimit(broadcaster, loginKey, 'check');
+    if (!loginCheck.allowed) {
+        return new Response(getLoginHtml(formatLockoutMessage(loginCheck.retryAfterSec)), {
+            status: 429,
+            headers: {
+                ...getSecureHeaders(),
+                'Retry-After': String(loginCheck.retryAfterSec)
+            }
+        });
+    }
+
     return new Response(getLoginHtml(), {
         status: 401,
         headers: getSecureHeaders()
@@ -279,224 +310,112 @@ function isStaticAsset(pathname) {
     return /\.(?:css|js|mjs|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|pdf|webmanifest|xml)$/i.test(pathname);
 }
 
-function getRateLimitScope(pathname) {
-    if (pathname.startsWith('/api/upload') || pathname.startsWith('/api/receive') || pathname.startsWith('/api/download')) {
-        return 'upload';
-    }
-    if (pathname.startsWith('/api/report-bug')) {
-        return 'bug_report';
-    }
-    return 'global';
-}
-
-async function handleAdminEndpoint(request, url, broadcaster, adminToken, clientKey) {
-    const preCheckRes = await broadcaster.fetch('https://panic.internal/admin-auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'check', ip: clientKey })
-    });
-    const preCheck = await preCheckRes.json();
-    if (!preCheck.allowed) {
-        return new Response(JSON.stringify({
-            error: `Too many failed attempts. Try again in ${preCheck.retryAfterSec}s.`,
-            retryAfterSeconds: preCheck.retryAfterSec
-        }), {
-            status: 429,
-            headers: {
-                ...getSecureHeaders(),
-                'Content-Type': 'application/json',
-                'Retry-After': String(preCheck.retryAfterSec)
-            }
-        });
-    }
-
-    const authHeader = request.headers.get('Authorization') || '';
-    const expectedHeader = `Bearer ${adminToken}`;
-    if (!constantTimeCompare(authHeader, expectedHeader)) {
-        const failRes = await broadcaster.fetch('https://panic.internal/admin-auth', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'fail', ip: clientKey })
-        });
-        const failData = await failRes.json();
-        const status = failData.allowed ? 401 : 429;
-        const headers = { ...getSecureHeaders(), 'Content-Type': 'application/json' };
-        if (!failData.allowed && failData.retryAfterSec) {
-            headers['Retry-After'] = String(failData.retryAfterSec);
-        }
-        return new Response(JSON.stringify({
-            error: failData.allowed
-                ? `Unauthorized.${typeof failData.remainingAttempts === 'number' ? ` (${failData.remainingAttempts} attempts left)` : ''}`
-                : `Too many failed attempts. Locked for ${failData.retryAfterSec}s.`,
-            remainingAttempts: failData.remainingAttempts,
-            retryAfterSeconds: failData.retryAfterSec
-        }), { status, headers });
-    }
-
-    await broadcaster.fetch('https://panic.internal/admin-auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'success', ip: clientKey })
-    });
-
-    if (url.pathname === '/panic-toggle') {
-        if (request.method !== 'POST') {
-            return new Response(JSON.stringify({ error: 'Method not allowed' }), {
-                status: 405,
-                headers: { ...getSecureHeaders(), 'Content-Type': 'application/json' }
-            });
-        }
-        const body = await request.json().catch(() => null);
-        if (!body || typeof body.active !== 'boolean') {
-            return new Response(JSON.stringify({ error: 'Expected JSON body: {"active":true|false}' }), {
-                status: 400,
-                headers: { ...getSecureHeaders(), 'Content-Type': 'application/json' }
-            });
-        }
-        const toggleResponse = await broadcaster.fetch('https://panic.internal/toggle', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ active: body.active, clientKey })
-        });
-        return new Response(toggleResponse.body, {
-            status: toggleResponse.status,
-            headers: { ...getSecureHeaders(), 'Content-Type': 'application/json' }
-        });
-    }
-
-    if (request.method === 'GET') {
-        const stateRes = await broadcaster.fetch('https://panic.internal/control-state');
-        const payload = await stateRes.json();
-        return new Response(JSON.stringify({ ...payload, clientIp: clientKey }), {
-            status: stateRes.status,
-            headers: { ...getSecureHeaders(), 'Content-Type': 'application/json' }
-        });
-    }
-
-    if (request.method === 'POST') {
-        const body = await request.json().catch(() => null);
-        if (!body || typeof body !== 'object') {
-            return new Response(JSON.stringify({ error: 'Invalid JSON body' }), {
-                status: 400,
-                headers: { ...getSecureHeaders(), 'Content-Type': 'application/json' }
-            });
-        }
-        const updateRes = await broadcaster.fetch('https://panic.internal/control-update', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ ...body, clientKey })
-        });
-        return new Response(updateRes.body, {
-            status: updateRes.status,
-            headers: { ...getSecureHeaders(), 'Content-Type': 'application/json' }
-        });
-    }
-
-    return new Response(JSON.stringify({ error: 'Method not allowed' }), {
-        status: 405,
-        headers: { ...getSecureHeaders(), 'Content-Type': 'application/json' }
-    });
-}
-
-async function evaluateRequest(broadcaster, ip, scope) {
-    const response = await broadcaster.fetch('https://panic.internal/evaluate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ip, scope })
-    });
+async function getPanicState(broadcaster) {
+    const response = await broadcaster.fetch('https://panic.internal/state');
     if (!response.ok) {
         throw new Error('Panic broadcaster state unavailable');
     }
     return response.json();
 }
 
-async function recordLoginAttempt(broadcaster, ip, action) {
-    const response = await broadcaster.fetch('https://panic.internal/login-attempt', {
+async function checkRateLimit(broadcaster, key, action) {
+    const response = await broadcaster.fetch('https://panic.internal/rate-limit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ip, action })
+        body: JSON.stringify({ key, action })
     });
     if (!response.ok) {
-        return { allowed: true };
+        return { allowed: true, remainingAttempts: 5 };
     }
     return response.json();
 }
 
-function checkFeatureControls(pathname, config) {
-    const features = config.features || {};
-    if (features.healthCheck === false && pathname === '/api/health') {
-        return 'Health check endpoint is temporarily disabled.';
+function formatLockoutMessage(retryAfterSec) {
+    const sec = Math.max(1, Math.ceil(retryAfterSec || 0));
+    const mins = Math.floor(sec / 60);
+    const remSec = sec % 60;
+    const waitText = mins > 0
+        ? (remSec > 0 ? `${mins}m ${remSec}s` : `${mins}m`)
+        : `${remSec}s`;
+    return `Too many incorrect attempts. Try again in ${waitText}.`;
+}
+
+function jsonErrorResponse(message, status, retryAfterSec) {
+    const headers = { ...getSecureHeaders(), 'Content-Type': 'application/json' };
+    if (retryAfterSec) {
+        headers['Retry-After'] = String(retryAfterSec);
     }
-    if (features.bugReport === false && pathname === '/api/report-bug') {
-        return 'Bug reporting is temporarily disabled.';
-    }
-    if (features.fileTransfer === false && (
-        pathname === '/sharedrop' ||
-        pathname === '/sharedrop.html' ||
-        pathname.startsWith('/api/upload') ||
-        pathname.startsWith('/api/receive') ||
-        pathname.startsWith('/api/download')
-    )) {
-        return 'File transfer (ShareDrop) is temporarily disabled.';
-    }
+    return new Response(JSON.stringify({ error: message }), { status, headers });
+}
+
+function checkFeatureToggle(pathname, features) {
+    if (!features) return null;
+
     if (features.pdfEditor === false && (pathname === '/' || pathname === '/index.html')) {
-        return 'The PDF editor is temporarily disabled.';
+        return featureDisabledHtml('PDF Editor');
     }
+
+    if (features.fileTransfer === false) {
+        if (pathname === '/sharedrop' || pathname === '/sharedrop.html') {
+            return featureDisabledHtml('File Transfer / ShareDrop');
+        }
+        if (['/api/upload', '/api/download', '/api/cleanup', '/api/send', '/api/receive'].includes(pathname)) {
+            return jsonErrorResponse('File Transfer / ShareDrop is currently disabled.', 503);
+        }
+    }
+
+    if (features.bugReport === false && pathname === '/api/report-bug') {
+        return jsonErrorResponse('Bug Report is currently disabled.', 503);
+    }
+
+    if (features.healthCheck === false && pathname === '/api/health') {
+        return jsonErrorResponse('Health Check is currently disabled.', 503);
+    }
+
     return null;
 }
 
-function buildBannerHtml(banner) {
-    const text = typeof banner?.text === 'string' ? banner.text.trim() : '';
-    if (!banner || !banner.enabled || !text) return '';
-    const palette = {
-        info: { bg: '#1e3a8a', border: '#3b82f6', text: '#eff6ff' },
-        warning: { bg: '#78350f', border: '#f59e0b', text: '#fffbeb' },
-        critical: { bg: '#7f1d1d', border: '#ef4444', text: '#fef2f2' }
-    }[banner.level] || { bg: '#1e3a8a', border: '#3b82f6', text: '#eff6ff' };
-    const durationSec = Number.isFinite(Number(banner.durationSec)) ? Math.max(0, Math.round(Number(banner.durationSec))) : 0;
-    const timerScript = durationSec > 0
-        ? `<script>(function(){setTimeout(function(){var el=document.getElementById('site-control-banner');if(el&&el.parentNode){el.parentNode.removeChild(el);}},${durationSec * 1000});})();</script>`
-        : '';
-    return `<div id="site-control-banner" role="status" style="position:relative;z-index:99999;padding:10px 16px;text-align:center;font-family:system-ui,sans-serif;font-size:14px;font-weight:600;background:${palette.bg};color:${palette.text};border-bottom:2px solid ${palette.border};">${escapeHtml(text)}</div>${timerScript}`;
+function featureDisabledHtml(featureName) {
+    const safeName = escapeHtml(featureName);
+    return new Response(
+        `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${safeName} Unavailable</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0f172a;color:#f8fafc;font-family:system-ui,sans-serif;text-align:center;padding:1.5rem}.box{max-width:420px;background:#1e293b;border:1px solid #334155;border-radius:16px;padding:2rem}h1{margin:0 0 .5rem;font-size:1.35rem}p{margin:0;color:#94a3b8;line-height:1.5}</style></head><body><div class="box"><h1>${safeName} Disabled</h1><p>This feature is temporarily disabled by the administrator.</p></div></body></html>`,
+        { status: 503, headers: getSecureHeaders() }
+    );
 }
 
-function injectBannerIfEnabled(response, banner) {
-    const contentType = response.headers.get('content-type') || '';
-    const markup = buildBannerHtml(banner);
-    if (!markup || !contentType.includes('text/html')) {
-        return response;
-    }
-    return new HTMLRewriter().on('body', {
+function hasBannerMessage(banner) {
+    return Boolean(banner && typeof banner.text === 'string' && banner.text.trim().length > 0);
+}
+
+function injectBanner(rewriter, banner) {
+    const level = ['info', 'warning', 'critical'].includes(banner.level) ? banner.level : 'info';
+    const colors = {
+        info: { bg: '#1d4ed8', fg: '#ffffff', border: '#1e40af' },
+        warning: { bg: '#b45309', fg: '#ffffff', border: '#92400e' },
+        critical: { bg: '#dc2626', fg: '#ffffff', border: '#991b1b' }
+    }[level];
+    const safeText = escapeHtml(banner.text.trim());
+    const durationSec = Number.isFinite(banner.durationSec) && banner.durationSec > 0
+        ? Math.round(banner.durationSec)
+        : 0;
+
+    return rewriter.on('body', {
         element(element) {
-            element.prepend(markup, { html: true });
+            const timerHtml = durationSec > 0
+                ? `<span id="lablazy-banner-timer" style="opacity:0.85;font-size:12px;margin-left:8px;">(${durationSec}s)</span>`
+                : '';
+            const timerScript = durationSec > 0
+                ? `<script>(function(){var b=document.getElementById('lablazy-site-banner');var t=document.getElementById('lablazy-banner-timer');if(!b)return;var left=${durationSec};var iv=setInterval(function(){left-=1;if(left<=0){clearInterval(iv);if(b.parentNode)b.parentNode.removeChild(b);}else if(t){t.textContent='('+left+'s)';}},1000);})();</script>`
+                : '';
+            element.prepend(
+                `<div id="lablazy-site-banner" role="region" aria-label="Site announcement" style="position:relative;z-index:99999;display:flex;align-items:center;justify-content:center;gap:10px;padding:10px 40px 10px 16px;background:${colors.bg};color:${colors.fg};border-bottom:2px solid ${colors.border};font-family:system-ui,-apple-system,sans-serif;font-size:14px;font-weight:600;line-height:1.4;text-align:center;">` +
+                `<span>${safeText}${timerHtml}</span>` +
+                `<button type="button" aria-label="Dismiss announcement" onclick="var b=document.getElementById('lablazy-site-banner');if(b&&b.parentNode)b.parentNode.removeChild(b);" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);background:transparent;border:0;color:${colors.fg};font-size:18px;line-height:1;cursor:pointer;padding:4px 8px;">&times;</button>` +
+                `</div>${timerScript}`,
+                { html: true }
+            );
         }
-    }).transform(response);
-}
-
-function getStatusPageHtml(title, message, statusCode) {
-    return `<!doctype html>
-<html lang="en">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>${escapeHtml(title)}</title>
-    <style>
-        :root { color-scheme: dark; font-family: system-ui, sans-serif; }
-        body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0f172a; color: #f8fafc; padding: 1.5rem; }
-        main { max-width: 460px; width: 100%; background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 2rem; text-align: center; box-shadow: 0 20px 40px rgba(0,0,0,0.4); }
-        .code { display: inline-block; padding: 0.25rem 0.65rem; border-radius: 999px; background: rgba(239, 68, 68, 0.15); color: #fca5a5; font-size: 0.8rem; font-weight: 700; margin-bottom: 0.75rem; }
-        h1 { margin: 0 0 0.75rem; font-size: 1.5rem; }
-        p { margin: 0; color: #cbd5e1; line-height: 1.6; }
-    </style>
-</head>
-<body>
-    <main>
-        <div class="code">HTTP ${escapeHtml(String(statusCode))}</div>
-        <h1>${escapeHtml(title)}</h1>
-        <p>${escapeHtml(message)}</p>
-    </main>
-</body>
-</html>`;
+    });
 }
 
 async function createSessionToken(epoch, secret) {

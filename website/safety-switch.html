@@ -6,488 +6,224 @@
     <meta name="robots" content="noindex, nofollow, noarchive">
     <title>Safety Switch</title>
     <style>
-        :root {
-            color-scheme: dark;
-            font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-            --bg: #0f172a;
-            --card: #1e293b;
-            --border: #334155;
-            --text: #f8fafc;
-            --muted: #94a3b8;
-            --accent: #3b82f6;
-            --danger: #dc2626;
-            --success: #16a34a;
+        :root { color-scheme: dark; font-family: system-ui, sans-serif; }
+        body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 1.5rem 0; background: #111827; color: #f9fafb; }
+        main { width: min(92vw, 480px); padding: 1.5rem; box-sizing: border-box; background: #1f2937; border: 1px solid #374151; border-radius: 16px; }
+        h1 { margin: 0 0 0.5rem; font-size: 1.5rem; }
+        h2 { margin: 1.4rem 0 0.6rem; font-size: 1.05rem; color: #e5e7eb; border-top: 1px solid #374151; padding-top: 1rem; }
+        label { display: block; margin: 0.75rem 0 0.35rem; font-weight: 700; font-size: 0.9rem; }
+        input[type="password"], input[type="text"], input[type="number"], select, button {
+            width: 100%; min-height: 44px; box-sizing: border-box; border-radius: 10px; font: inherit;
         }
-        * { box-sizing: border-box; }
-        body {
-            margin: 0;
-            min-height: 100vh;
-            background: #0b1120;
-            color: var(--text);
-            padding: 1.25rem;
+        input[type="password"], input[type="text"], input[type="number"], select {
+            padding: 0 0.8rem; color: #111827; background: #fff; border: 2px solid #9ca3af;
         }
-        .shell {
-            max-width: 820px;
-            margin: 0 auto;
-            display: grid;
-            gap: 1rem;
-        }
-        .card {
-            background: #111827;
-            border: 1px solid var(--border);
-            border-radius: 16px;
-            padding: 1.25rem;
-        }
-        .header-row {
-            display: flex;
-            flex-wrap: wrap;
-            justify-content: space-between;
-            align-items: center;
-            gap: 0.75rem;
-        }
-        h1 { margin: 0; font-size: 1.4rem; }
-        h2 { margin: 0 0 0.85rem; font-size: 1.02rem; color: #e2e8f0; }
-        .warning { margin: 0.35rem 0 0; color: #fbbf24; font-size: 0.86rem; }
-        .badges { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.8rem; }
-        .badge {
-            padding: 0.28rem 0.65rem;
-            border-radius: 999px;
-            font-size: 0.78rem;
-            font-weight: 700;
-            background: #1e293b;
-            border: 1px solid #334155;
-            color: #cbd5e1;
-        }
-        .badge.on { background: rgba(220, 38, 38, 0.18); border-color: #ef4444; color: #fca5a5; }
-        .badge.ok { background: rgba(22, 163, 74, 0.18); border-color: #22c55e; color: #86efac; }
-        .badge.warn { background: rgba(217, 119, 6, 0.2); border-color: #f59e0b; color: #fcd34d; }
-        .auth-row {
-            display: grid;
-            grid-template-columns: 1fr auto auto;
-            gap: 0.6rem;
-            margin-top: 0.9rem;
-            align-items: end;
-        }
-        @media (max-width: 600px) { .auth-row { grid-template-columns: 1fr; } }
-        label {
-            display: block;
-            font-size: 0.84rem;
-            font-weight: 600;
-            color: #cbd5e1;
-            margin-bottom: 0.35rem;
-        }
-        input[type="text"],
-        input[type="password"],
-        input[type="number"],
-        select {
-            width: 100%;
-            min-height: 42px;
-            padding: 0.5rem 0.75rem;
-            border-radius: 10px;
-            border: 1px solid #475569;
-            background: #0f172a;
-            color: #f8fafc;
-            font: inherit;
-            font-size: 0.92rem;
-        }
-        button {
-            min-height: 42px;
-            padding: 0.5rem 1rem;
-            border: 0;
-            border-radius: 10px;
-            font: inherit;
-            font-size: 0.9rem;
-            font-weight: 700;
-            color: #fff;
-            cursor: pointer;
-        }
+        .row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.65rem; margin-top: 0.85rem; }
+        button { border: 0; color: #fff; font-weight: 800; cursor: pointer; padding: 0 0.75rem; }
         button:disabled { opacity: 0.55; cursor: wait; }
-        .btn-primary { background: var(--accent); }
-        .btn-danger { background: var(--danger); }
-        .btn-success { background: var(--success); }
-        .btn-muted { background: #334155; }
-        .quick-actions {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-            gap: 0.65rem;
+        #enable { background: #dc2626; }
+        #disable { background: #16a34a; }
+        .btn-primary { background: #2563eb; margin-top: 0.85rem; }
+        .btn-secondary { background: #4b5563; margin-top: 0.5rem; }
+        .toggle-list { display: grid; gap: 0.55rem; margin-top: 0.5rem; }
+        .toggle-item {
+            display: flex; align-items: center; justify-content: space-between;
+            padding: 0.6rem 0.75rem; background: #111827; border: 1px solid #374151; border-radius: 10px;
+            margin: 0; font-weight: 600; cursor: pointer;
         }
-        .grid-2 {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-            gap: 0.85rem;
-        }
-        .grid-3 {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
-            gap: 0.8rem;
-            margin-top: 0.85rem;
-        }
-        .toggle-row {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 0.75rem;
-            padding: 0.75rem 0.9rem;
-            background: #0f172a;
-            border: 1px solid #334155;
-            border-radius: 12px;
-        }
-        .toggle-row .title { font-weight: 700; font-size: 0.92rem; }
-        .toggle-row .desc { font-size: 0.78rem; color: var(--muted); margin-top: 0.15rem; }
-        .switch { position: relative; width: 46px; height: 26px; flex: 0 0 auto; }
-        .switch input { opacity: 0; width: 0; height: 0; }
-        .slider {
-            position: absolute;
-            inset: 0;
-            background: #475569;
-            border-radius: 999px;
-            cursor: pointer;
-            transition: background 0.2s;
-        }
-        .slider::before {
-            content: "";
-            position: absolute;
-            width: 20px;
-            height: 20px;
-            left: 3px;
-            top: 3px;
-            background: #fff;
-            border-radius: 50%;
-            transition: transform 0.2s;
-        }
-        .switch input:checked + .slider { background: #22c55e; }
-        .switch input:checked + .slider::before { transform: translateX(20px); }
-        .save-bar {
-            display: flex;
-            flex-wrap: wrap;
-            justify-content: space-between;
-            align-items: center;
-            gap: 0.75rem;
-        }
-        #status { margin: 0; font-size: 0.9rem; color: #e2e8f0; min-height: 1.3rem; }
+        .toggle-item input { width: 20px; height: 20px; accent-color: #2563eb; cursor: pointer; }
+        #status { min-height: 1.5rem; margin: 1rem 0 0; color: #d1d5db; font-size: 0.92rem; }
+        .warning { color: #fbbf24; font-size: 0.88rem; line-height: 1.4; margin: 0 0 0.75rem; }
+        .badge { display: inline-block; padding: 0.2rem 0.55rem; border-radius: 999px; font-size: 0.78rem; font-weight: 700; background: #374151; color: #d1d5db; margin-left: 0.4rem; vertical-align: middle; }
+        .badge.on { background: #991b1b; color: #fecaca; }
+        .badge.off { background: #166534; color: #bbf7d0; }
     </style>
 </head>
 <body>
-    <main class="shell">
-        <section class="card">
-            <div class="header-row">
-                <div>
-                    <h1>Safety Switch</h1>
-                    <p class="warning">Keep this link and token private. Token requests are rate-limited against brute-force attempts.</p>
-                </div>
-                <button id="loadBtn" class="btn-primary" type="button">Load Status</button>
-            </div>
-            <div class="badges">
-                <span class="badge" id="badgeProtection">Protection: Unknown</span>
-                <span class="badge" id="badgeRateLimit">Rate Limit: Unknown</span>
-                <span class="badge" id="badgeBanner">Banner: Unknown</span>
-            </div>
-            <div class="auth-row">
-                <div>
-                    <label for="token">Control Token</label>
-                    <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="Enter control token">
-                </div>
-                <button id="toggleTokenBtn" class="btn-muted" type="button">Show</button>
-                <button id="clearRateLimitsBtn" class="btn-muted" type="button">Clear Rate-Limit Bans</button>
-            </div>
-        </section>
+    <main>
+        <h1>Safety Switch <span id="protectionBadge" class="badge">Unknown</span></h1>
+        <p class="warning">Keep this link and token private. The token is used only for this request and is not saved.</p>
 
-        <section class="card">
-            <h2>Protection Switch</h2>
-            <div class="quick-actions">
-                <button id="enableBtn" class="btn-danger" type="button">Turn Protection ON</button>
-                <button id="disableBtn" class="btn-success" type="button">Turn Protection OFF</button>
-            </div>
-        </section>
+        <label for="token">Control token</label>
+        <input id="token" type="password" autocomplete="off" spellcheck="false">
+        <button id="loadState" class="btn-secondary" type="button">Load Current State</button>
 
-        <section class="card">
-            <h2>Per-Feature Toggles</h2>
-            <div class="grid-2">
-                <div class="toggle-row">
-                    <div>
-                        <div class="title">PDF Editor</div>
-                        <div class="desc">Enable or disable <code>/</code></div>
-                    </div>
-                    <label class="switch"><input id="featPdfEditor" type="checkbox" checked><span class="slider"></span></label>
-                </div>
-                <div class="toggle-row">
-                    <div>
-                        <div class="title">File Transfer (ShareDrop)</div>
-                        <div class="desc">Enable or disable <code>/sharedrop</code> and transfer APIs</div>
-                    </div>
-                    <label class="switch"><input id="featFileTransfer" type="checkbox" checked><span class="slider"></span></label>
-                </div>
-                <div class="toggle-row">
-                    <div>
-                        <div class="title">Bug Report</div>
-                        <div class="desc">Enable or disable <code>/api/report-bug</code></div>
-                    </div>
-                    <label class="switch"><input id="featBugReport" type="checkbox" checked><span class="slider"></span></label>
-                </div>
-                <div class="toggle-row">
-                    <div>
-                        <div class="title">Health Check</div>
-                        <div class="desc">Enable or disable <code>/api/health</code></div>
-                    </div>
-                    <label class="switch"><input id="featHealthCheck" type="checkbox" checked><span class="slider"></span></label>
-                </div>
-            </div>
-        </section>
+        <h2>Protection</h2>
+        <div class="row">
+            <button id="enable" type="button">Turn Protection ON</button>
+            <button id="disable" type="button">Turn Protection OFF</button>
+        </div>
 
-        <section class="card">
-            <h2>Rate Limiting (Admin + Site-Wide)</h2>
-            <div class="toggle-row">
-                <div>
-                    <div class="title">Enable Rate Limiting</div>
-                    <div class="desc">Enforce per-IP limits on Admin Auth, TOTP Login, and Site/Feature traffic.</div>
-                </div>
-                <label class="switch"><input id="rlEnabled" type="checkbox" checked><span class="slider"></span></label>
-            </div>
-            <div class="grid-3">
-                <div>
-                    <label for="rlAdminMax">Admin Max Failed Attempts</label>
-                    <input id="rlAdminMax" type="number" min="1" max="50" value="5">
-                </div>
-                <div>
-                    <label for="rlAdminWindow">Admin Window (sec)</label>
-                    <input id="rlAdminWindow" type="number" min="10" max="86400" value="300">
-                </div>
-                <div>
-                    <label for="rlAdminLockout">Admin Lockout (sec)</label>
-                    <input id="rlAdminLockout" type="number" min="10" max="86400" value="900">
-                </div>
-                <div>
-                    <label for="rlLoginMax">TOTP Login Max Attempts</label>
-                    <input id="rlLoginMax" type="number" min="1" max="50" value="5">
-                </div>
-                <div>
-                    <label for="rlLoginWindow">TOTP Window (sec)</label>
-                    <input id="rlLoginWindow" type="number" min="10" max="86400" value="300">
-                </div>
-                <div>
-                    <label for="rlLoginLockout">TOTP Lockout (sec)</label>
-                    <input id="rlLoginLockout" type="number" min="10" max="86400" value="600">
-                </div>
-                <div>
-                    <label for="rlGlobalRpm">Global Requests / Min (0 = off)</label>
-                    <input id="rlGlobalRpm" type="number" min="0" max="10000" value="120">
-                </div>
-                <div>
-                    <label for="rlUploadRpm">File Transfer Req / Min</label>
-                    <input id="rlUploadRpm" type="number" min="0" max="1000" value="30">
-                </div>
-                <div>
-                    <label for="rlBugPer10Min">Bug Reports / 10 Min</label>
-                    <input id="rlBugPer10Min" type="number" min="0" max="500" value="5">
-                </div>
-            </div>
-        </section>
+        <h2>Per-Feature Toggles</h2>
+        <div class="toggle-list">
+            <label class="toggle-item">
+                <span>PDF Editor (/)</span>
+                <input id="featPdfEditor" type="checkbox" checked>
+            </label>
+            <label class="toggle-item">
+                <span>File Transfer / ShareDrop (/sharedrop &amp; APIs)</span>
+                <input id="featFileTransfer" type="checkbox" checked>
+            </label>
+            <label class="toggle-item">
+                <span>Bug Report (/api/report-bug)</span>
+                <input id="featBugReport" type="checkbox" checked>
+            </label>
+            <label class="toggle-item">
+                <span>Health Check (/api/health)</span>
+                <input id="featHealthCheck" type="checkbox" checked>
+            </label>
+        </div>
+        <button id="saveFeatures" class="btn-primary" type="button">Save Feature Toggles</button>
 
-        <section class="card">
-            <h2>Site-Wide Announcement Banner</h2>
-            <div class="toggle-row" style="margin-bottom:0.85rem;">
-                <div>
-                    <div class="title">Enable Banner</div>
-                    <div class="desc">Shows only when a message is entered. Leave message empty to show nothing.</div>
-                </div>
-                <label class="switch"><input id="bannerEnabled" type="checkbox"><span class="slider"></span></label>
-            </div>
-            <div class="grid-2">
-                <div>
-                    <label for="bannerLevel">Severity</label>
-                    <select id="bannerLevel">
-                        <option value="info">Info (Blue)</option>
-                        <option value="warning">Warning (Amber)</option>
-                        <option value="critical">Critical (Red)</option>
-                    </select>
-                </div>
-                <div>
-                    <label for="bannerDuration">Show Duration (seconds, 0 = always)</label>
-                    <input id="bannerDuration" type="number" min="0" max="3600" value="0">
-                </div>
-            </div>
-            <div style="margin-top:0.85rem;">
-                <label for="bannerText">Banner Message</label>
-                <input id="bannerText" type="text" maxlength="300" placeholder="Leave empty to hide banner">
-            </div>
-        </section>
+        <h2>Site-Wide Announcement Banner</h2>
+        <label for="bannerLevel">Level</label>
+        <select id="bannerLevel">
+            <option value="info">Info</option>
+            <option value="warning">Warning</option>
+            <option value="critical">Critical</option>
+        </select>
 
-        <section class="card">
-            <div class="save-bar">
-                <p id="status" role="status" aria-live="polite"></p>
-                <button id="saveBtn" class="btn-primary" type="button">Save Settings</button>
-            </div>
-        </section>
+        <label for="bannerText">Message (leave empty to hide banner)</label>
+        <input id="bannerText" type="text" maxlength="300" placeholder="No message = banner hidden">
+
+        <label for="bannerDuration">Show for (seconds, 0 = stay visible)</label>
+        <input id="bannerDuration" type="number" min="0" max="86400" value="0">
+
+        <div class="row">
+            <button id="saveBanner" class="btn-primary" type="button" style="margin-top:0;">Save Banner</button>
+            <button id="clearBanner" class="btn-secondary" type="button" style="margin-top:0;">Clear Banner</button>
+        </div>
+
+        <p id="status" role="status" aria-live="polite"></p>
     </main>
 
     <script>
         (function () {
             'use strict';
-            const $ = (id) => document.getElementById(id);
-            const tokenInput = $('token');
-            const statusEl = $('status');
-            const allButtons = Array.from(document.querySelectorAll('button'));
+            const token = document.getElementById('token');
+            const status = document.getElementById('status');
+            const protectionBadge = document.getElementById('protectionBadge');
+            const featPdfEditor = document.getElementById('featPdfEditor');
+            const featFileTransfer = document.getElementById('featFileTransfer');
+            const featBugReport = document.getElementById('featBugReport');
+            const featHealthCheck = document.getElementById('featHealthCheck');
+            const bannerLevel = document.getElementById('bannerLevel');
+            const bannerText = document.getElementById('bannerText');
+            const bannerDuration = document.getElementById('bannerDuration');
+            const buttons = Array.from(document.querySelectorAll('button'));
             let requestInFlight = false;
 
-            $('toggleTokenBtn').addEventListener('click', () => {
-                const isPwd = tokenInput.type === 'password';
-                tokenInput.type = isPwd ? 'text' : 'password';
-                $('toggleTokenBtn').textContent = isPwd ? 'Hide' : 'Show';
-            });
-
-            function setBusy(busy, msg) {
-                requestInFlight = busy;
-                allButtons.forEach((b) => { b.disabled = busy; });
-                if (msg) statusEl.textContent = msg;
-            }
-
-            function getToken() {
-                const value = tokenInput.value.trim();
+            function getTokenOrWarn() {
+                const value = token.value.trim();
                 if (!value) {
-                    statusEl.textContent = 'Enter the control token first.';
-                    tokenInput.focus();
+                    status.textContent = 'Enter the control token first.';
+                    token.focus();
                     return null;
                 }
                 return value;
             }
 
-            async function apiRequest(path, method, body) {
-                const token = getToken();
-                if (!token || requestInFlight) return null;
-                setBusy(true, 'Sending request...');
+            function applyStateToUi(state) {
+                if (!state || typeof state !== 'object') return;
+                protectionBadge.textContent = state.active ? 'ON' : 'OFF';
+                protectionBadge.className = 'badge ' + (state.active ? 'on' : 'off');
+                if (state.features) {
+                    featPdfEditor.checked = state.features.pdfEditor !== false;
+                    featFileTransfer.checked = state.features.fileTransfer !== false;
+                    featBugReport.checked = state.features.bugReport !== false;
+                    featHealthCheck.checked = state.features.healthCheck !== false;
+                }
+                if (state.banner) {
+                    bannerLevel.value = ['info', 'warning', 'critical'].includes(state.banner.level)
+                        ? state.banner.level : 'info';
+                    bannerText.value = state.banner.text || '';
+                    bannerDuration.value = Number.isFinite(state.banner.durationSec) ? state.banner.durationSec : 0;
+                }
+            }
+
+            async function sendRequest(url, method, body, successMessage) {
+                const value = getTokenOrWarn();
+                if (!value || requestInFlight) return;
+                requestInFlight = true;
+                buttons.forEach((button) => { button.disabled = true; });
+                status.textContent = 'Sending request...';
                 try {
-                    const res = await fetch(path, {
+                    const options = {
                         method,
-                        headers: {
-                            'Authorization': `Bearer ${token}`,
-                            'Content-Type': 'application/json'
-                        },
-                        body: body ? JSON.stringify(body) : undefined
-                    });
-                    const text = await res.text();
-                    let data = {};
-                    try { data = JSON.parse(text); } catch { data = { error: text }; }
-                    if (!res.ok) {
-                        throw new Error(data.error || `Request failed (${res.status})`);
+                        headers: { 'Authorization': `Bearer ${value}` }
+                    };
+                    if (body !== undefined) {
+                        options.headers['Content-Type'] = 'application/json';
+                        options.body = JSON.stringify(body);
                     }
-                    return data;
+                    const response = await fetch(url, options);
+                    const responseText = await response.text();
+                    let result = {};
+                    try {
+                        result = JSON.parse(responseText);
+                    } catch {
+                        result = { error: responseText };
+                    }
+                    if (!response.ok) {
+                        const message = typeof result === 'string' ? result : result.error;
+                        throw new Error(message || `Request failed (${response.status})`);
+                    }
+                    applyStateToUi(result);
+                    status.textContent = typeof successMessage === 'function' ? successMessage(result) : successMessage;
+                } catch (error) {
+                    status.textContent = error.message || 'Request failed.';
                 } finally {
-                    setBusy(false);
+                    requestInFlight = false;
+                    buttons.forEach((button) => { button.disabled = false; });
                 }
             }
 
-            function setBadge(el, text, cls) {
-                el.textContent = text;
-                el.className = 'badge' + (cls ? ' ' + cls : '');
-            }
-
-            function renderState(data) {
-                const cfg = data.config || data;
-                if (!cfg) return;
-
-                setBadge($('badgeProtection'), `Protection: ${cfg.active ? 'ON' : 'OFF'}`, cfg.active ? 'on' : 'ok');
-                setBadge($('badgeRateLimit'), `Rate Limit: ${cfg.rateLimit?.enabled !== false ? 'ON' : 'OFF'}`, cfg.rateLimit?.enabled !== false ? 'ok' : 'warn');
-                const bannerActive = Boolean(cfg.banner?.enabled && cfg.banner?.text);
-                setBadge($('badgeBanner'), `Banner: ${bannerActive ? 'ON' : 'OFF'}`, bannerActive ? 'warn' : '');
-
-                $('featPdfEditor').checked = cfg.features?.pdfEditor !== false;
-                $('featFileTransfer').checked = cfg.features?.fileTransfer !== false;
-                $('featBugReport').checked = cfg.features?.bugReport !== false;
-                $('featHealthCheck').checked = cfg.features?.healthCheck !== false;
-
-                const rl = cfg.rateLimit || {};
-                $('rlEnabled').checked = rl.enabled !== false;
-                $('rlAdminMax').value = rl.adminMaxAttempts ?? 5;
-                $('rlAdminWindow').value = rl.adminWindowSec ?? 300;
-                $('rlAdminLockout').value = rl.adminLockoutSec ?? 900;
-                $('rlLoginMax').value = rl.loginMaxAttempts ?? 5;
-                $('rlLoginWindow').value = rl.loginWindowSec ?? 300;
-                $('rlLoginLockout').value = rl.loginLockoutSec ?? 600;
-                $('rlGlobalRpm').value = rl.globalRpm ?? 120;
-                $('rlUploadRpm').value = rl.uploadRpm ?? 30;
-                $('rlBugPer10Min').value = rl.bugReportPer10Min ?? 5;
-
-                const banner = cfg.banner || {};
-                $('bannerEnabled').checked = Boolean(banner.enabled);
-                $('bannerLevel').value = banner.level || 'info';
-                $('bannerDuration').value = banner.durationSec ?? 0;
-                $('bannerText').value = banner.text || '';
-            }
-
-            $('loadBtn').addEventListener('click', async () => {
-                try {
-                    const data = await apiRequest('/panic-control', 'GET');
-                    if (!data) return;
-                    renderState(data);
-                    statusEl.textContent = 'Status loaded.';
-                } catch (err) {
-                    statusEl.textContent = err.message || 'Failed to load status.';
-                }
+            document.getElementById('loadState').addEventListener('click', () => {
+                sendRequest('/panic-state', 'GET', undefined, 'Loaded current state.');
             });
 
-            async function setProtection(active) {
-                try {
-                    const data = await apiRequest('/panic-toggle', 'POST', { active });
-                    if (!data) return;
-                    renderState({ config: data });
-                    statusEl.textContent = active
-                        ? 'Protection is ON. Connected users are being logged out.'
-                        : 'Protection is OFF. Users can log in again.';
-                } catch (err) {
-                    statusEl.textContent = err.message || 'Request failed.';
-                }
-            }
-
-            $('enableBtn').addEventListener('click', () => setProtection(true));
-            $('disableBtn').addEventListener('click', () => setProtection(false));
-
-            $('clearRateLimitsBtn').addEventListener('click', async () => {
-                try {
-                    const data = await apiRequest('/panic-control', 'POST', { action: 'clear_rate_limits' });
-                    if (!data) return;
-                    statusEl.textContent = `Cleared ${data.cleared ?? 0} active rate-limit bucket(s).`;
-                } catch (err) {
-                    statusEl.textContent = err.message || 'Clear failed.';
-                }
+            document.getElementById('enable').addEventListener('click', () => {
+                sendRequest('/panic-toggle', 'POST', { active: true }, 'Protection is ON. Connected users are being logged out.');
             });
 
-            $('saveBtn').addEventListener('click', async () => {
-                const payload = {
-                    config: {
-                        features: {
-                            pdfEditor: $('featPdfEditor').checked,
-                            fileTransfer: $('featFileTransfer').checked,
-                            bugReport: $('featBugReport').checked,
-                            healthCheck: $('featHealthCheck').checked
-                        },
-                        rateLimit: {
-                            enabled: $('rlEnabled').checked,
-                            adminMaxAttempts: Number($('rlAdminMax').value),
-                            adminWindowSec: Number($('rlAdminWindow').value),
-                            adminLockoutSec: Number($('rlAdminLockout').value),
-                            loginMaxAttempts: Number($('rlLoginMax').value),
-                            loginWindowSec: Number($('rlLoginWindow').value),
-                            loginLockoutSec: Number($('rlLoginLockout').value),
-                            globalRpm: Number($('rlGlobalRpm').value),
-                            uploadRpm: Number($('rlUploadRpm').value),
-                            bugReportPer10Min: Number($('rlBugPer10Min').value)
-                        },
-                        banner: {
-                            enabled: $('bannerEnabled').checked,
-                            level: $('bannerLevel').value,
-                            durationSec: Number($('bannerDuration').value),
-                            text: $('bannerText').value.trim()
-                        }
+            document.getElementById('disable').addEventListener('click', () => {
+                sendRequest('/panic-toggle', 'POST', { active: false }, 'Protection is OFF. Users can log in again.');
+            });
+
+            document.getElementById('saveFeatures').addEventListener('click', () => {
+                sendRequest('/panic-toggle', 'POST', {
+                    features: {
+                        pdfEditor: featPdfEditor.checked,
+                        fileTransfer: featFileTransfer.checked,
+                        bugReport: featBugReport.checked,
+                        healthCheck: featHealthCheck.checked
                     }
-                };
-                try {
-                    const data = await apiRequest('/panic-control', 'POST', payload);
-                    if (!data) return;
-                    renderState(data);
-                    statusEl.textContent = 'Settings saved and active immediately.';
-                } catch (err) {
-                    statusEl.textContent = err.message || 'Save failed.';
-                }
+                }, 'Feature toggles saved.');
+            });
+
+            document.getElementById('saveBanner').addEventListener('click', () => {
+                const text = bannerText.value.trim();
+                const durationSec = Math.max(0, Math.min(86400, Math.round(Number(bannerDuration.value) || 0)));
+                bannerDuration.value = durationSec;
+                sendRequest('/panic-toggle', 'POST', {
+                    banner: {
+                        level: bannerLevel.value,
+                        text,
+                        durationSec
+                    }
+                }, text ? `Banner saved (${durationSec > 0 ? durationSec + 's' : 'always visible'}).` : 'Banner cleared (no message).');
+            });
+
+            document.getElementById('clearBanner').addEventListener('click', () => {
+                bannerText.value = '';
+                bannerDuration.value = 0;
+                sendRequest('/panic-toggle', 'POST', {
+                    banner: {
+                        level: bannerLevel.value,
+                        text: '',
+                        durationSec: 0
+                    }
+                }, 'Banner cleared.');
             });
         })();
     </script>
