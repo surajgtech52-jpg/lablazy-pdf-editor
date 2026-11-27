@@ -7,156 +7,53 @@
     <title>Safety Switch</title>
     <style>
         :root { color-scheme: dark; font-family: system-ui, sans-serif; }
-        body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 1.5rem 0; background: #111827; color: #f9fafb; }
-        main { width: min(92vw, 480px); padding: 1.5rem; box-sizing: border-box; background: #1f2937; border: 1px solid #374151; border-radius: 16px; }
-        h1 { margin: 0 0 0.5rem; font-size: 1.5rem; }
-        h2 { margin: 1.4rem 0 0.6rem; font-size: 1.05rem; color: #e5e7eb; border-top: 1px solid #374151; padding-top: 1rem; }
-        label { display: block; margin: 0.75rem 0 0.35rem; font-weight: 700; font-size: 0.9rem; }
-        input[type="password"], input[type="text"], input[type="number"], select, button {
-            width: 100%; min-height: 44px; box-sizing: border-box; border-radius: 10px; font: inherit;
-        }
-        input[type="password"], input[type="text"], input[type="number"], select {
-            padding: 0 0.8rem; color: #111827; background: #fff; border: 2px solid #9ca3af;
-        }
-        .row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.65rem; margin-top: 0.85rem; }
-        button { border: 0; color: #fff; font-weight: 800; cursor: pointer; padding: 0 0.75rem; }
+        body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #111827; color: #f9fafb; }
+        main { width: min(92vw, 430px); padding: 1.5rem; box-sizing: border-box; background: #1f2937; border: 1px solid #374151; border-radius: 16px; }
+        h1 { margin-top: 0; font-size: 1.5rem; }
+        label { display: block; margin: 1rem 0 0.4rem; font-weight: 700; }
+        input, button { width: 100%; min-height: 48px; box-sizing: border-box; border-radius: 10px; font: inherit; }
+        input { padding: 0 0.8rem; color: #111827; background: #fff; border: 2px solid #9ca3af; }
+        .buttons { display: grid; gap: 0.75rem; margin-top: 1.25rem; }
+        button { border: 0; color: #fff; font-weight: 800; cursor: pointer; }
         button:disabled { opacity: 0.55; cursor: wait; }
         #enable { background: #dc2626; }
         #disable { background: #16a34a; }
-        .btn-primary { background: #2563eb; margin-top: 0.85rem; }
-        .btn-secondary { background: #4b5563; margin-top: 0.5rem; }
-        .toggle-list { display: grid; gap: 0.55rem; margin-top: 0.5rem; }
-        .toggle-item {
-            display: flex; align-items: center; justify-content: space-between;
-            padding: 0.6rem 0.75rem; background: #111827; border: 1px solid #374151; border-radius: 10px;
-            margin: 0; font-weight: 600; cursor: pointer;
-        }
-        .toggle-item input { width: 20px; height: 20px; accent-color: #2563eb; cursor: pointer; }
-        #status { min-height: 1.5rem; margin: 1rem 0 0; color: #d1d5db; font-size: 0.92rem; }
-        .warning { color: #fbbf24; font-size: 0.88rem; line-height: 1.4; margin: 0 0 0.75rem; }
-        .badge { display: inline-block; padding: 0.2rem 0.55rem; border-radius: 999px; font-size: 0.78rem; font-weight: 700; background: #374151; color: #d1d5db; margin-left: 0.4rem; vertical-align: middle; }
-        .badge.on { background: #991b1b; color: #fecaca; }
-        .badge.off { background: #166534; color: #bbf7d0; }
+        #status { min-height: 1.5rem; margin-bottom: 0; color: #d1d5db; }
+        .warning { color: #fbbf24; font-size: 0.9rem; line-height: 1.4; }
     </style>
 </head>
 <body>
     <main>
-        <h1>Safety Switch <span id="protectionBadge" class="badge">Unknown</span></h1>
+        <h1>Safety Switch</h1>
         <p class="warning">Keep this link and token private. The token is used only for this request and is not saved.</p>
-
         <label for="token">Control token</label>
         <input id="token" type="password" autocomplete="off" spellcheck="false">
-        <button id="loadState" class="btn-secondary" type="button">Load Current State</button>
-
-        <h2>Protection</h2>
-        <div class="row">
+        <div class="buttons">
             <button id="enable" type="button">Turn Protection ON</button>
             <button id="disable" type="button">Turn Protection OFF</button>
         </div>
-
-        <h2>Per-Feature Toggles</h2>
-        <div class="toggle-list">
-            <label class="toggle-item">
-                <span>PDF Editor (/)</span>
-                <input id="featPdfEditor" type="checkbox" checked>
-            </label>
-            <label class="toggle-item">
-                <span>File Transfer / ShareDrop (/sharedrop &amp; APIs)</span>
-                <input id="featFileTransfer" type="checkbox" checked>
-            </label>
-            <label class="toggle-item">
-                <span>Bug Report (/api/report-bug)</span>
-                <input id="featBugReport" type="checkbox" checked>
-            </label>
-            <label class="toggle-item">
-                <span>Health Check (/api/health)</span>
-                <input id="featHealthCheck" type="checkbox" checked>
-            </label>
-        </div>
-        <button id="saveFeatures" class="btn-primary" type="button">Save Feature Toggles</button>
-
-        <h2>Site-Wide Announcement Banner</h2>
-        <label for="bannerLevel">Level</label>
-        <select id="bannerLevel">
-            <option value="info">Info</option>
-            <option value="warning">Warning</option>
-            <option value="critical">Critical</option>
-        </select>
-
-        <label for="bannerText">Message (leave empty to hide banner)</label>
-        <input id="bannerText" type="text" maxlength="300" placeholder="No message = banner hidden">
-
-        <label for="bannerDuration">Show for (seconds, 0 = stay visible)</label>
-        <input id="bannerDuration" type="number" min="0" max="86400" value="0">
-
-        <div class="row">
-            <button id="saveBanner" class="btn-primary" type="button" style="margin-top:0;">Save Banner</button>
-            <button id="clearBanner" class="btn-secondary" type="button" style="margin-top:0;">Clear Banner</button>
-        </div>
-
         <p id="status" role="status" aria-live="polite"></p>
     </main>
-
     <script>
         (function () {
             'use strict';
             const token = document.getElementById('token');
             const status = document.getElementById('status');
-            const protectionBadge = document.getElementById('protectionBadge');
-            const featPdfEditor = document.getElementById('featPdfEditor');
-            const featFileTransfer = document.getElementById('featFileTransfer');
-            const featBugReport = document.getElementById('featBugReport');
-            const featHealthCheck = document.getElementById('featHealthCheck');
-            const bannerLevel = document.getElementById('bannerLevel');
-            const bannerText = document.getElementById('bannerText');
-            const bannerDuration = document.getElementById('bannerDuration');
             const buttons = Array.from(document.querySelectorAll('button'));
             let requestInFlight = false;
-
-            function getTokenOrWarn() {
+            async function setProtection(active) {
                 const value = token.value.trim();
-                if (!value) {
-                    status.textContent = 'Enter the control token first.';
-                    token.focus();
-                    return null;
-                }
-                return value;
-            }
-
-            function applyStateToUi(state) {
-                if (!state || typeof state !== 'object') return;
-                protectionBadge.textContent = state.active ? 'ON' : 'OFF';
-                protectionBadge.className = 'badge ' + (state.active ? 'on' : 'off');
-                if (state.features) {
-                    featPdfEditor.checked = state.features.pdfEditor !== false;
-                    featFileTransfer.checked = state.features.fileTransfer !== false;
-                    featBugReport.checked = state.features.bugReport !== false;
-                    featHealthCheck.checked = state.features.healthCheck !== false;
-                }
-                if (state.banner) {
-                    bannerLevel.value = ['info', 'warning', 'critical'].includes(state.banner.level)
-                        ? state.banner.level : 'info';
-                    bannerText.value = state.banner.text || '';
-                    bannerDuration.value = Number.isFinite(state.banner.durationSec) ? state.banner.durationSec : 0;
-                }
-            }
-
-            async function sendRequest(url, method, body, successMessage) {
-                const value = getTokenOrWarn();
-                if (!value || requestInFlight) return;
+                if (!value) { status.textContent = 'Enter the control token first.'; token.focus(); return; }
+                if (requestInFlight) return;
                 requestInFlight = true;
                 buttons.forEach((button) => { button.disabled = true; });
                 status.textContent = 'Sending request...';
                 try {
-                    const options = {
-                        method,
-                        headers: { 'Authorization': `Bearer ${value}` }
-                    };
-                    if (body !== undefined) {
-                        options.headers['Content-Type'] = 'application/json';
-                        options.body = JSON.stringify(body);
-                    }
-                    const response = await fetch(url, options);
+                    const response = await fetch('/panic-toggle', {
+                        method: 'POST',
+                        headers: { 'Authorization': `Bearer ${value}`, 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ active })
+                    });
                     const responseText = await response.text();
                     let result = {};
                     try {
@@ -168,8 +65,7 @@
                         const message = typeof result === 'string' ? result : result.error;
                         throw new Error(message || `Request failed (${response.status})`);
                     }
-                    applyStateToUi(result);
-                    status.textContent = typeof successMessage === 'function' ? successMessage(result) : successMessage;
+                    status.textContent = active ? 'Protection is ON. Connected users are being logged out.' : 'Protection is OFF. Users can log in again.';
                 } catch (error) {
                     status.textContent = error.message || 'Request failed.';
                 } finally {
@@ -177,54 +73,8 @@
                     buttons.forEach((button) => { button.disabled = false; });
                 }
             }
-
-            document.getElementById('loadState').addEventListener('click', () => {
-                sendRequest('/panic-state', 'GET', undefined, 'Loaded current state.');
-            });
-
-            document.getElementById('enable').addEventListener('click', () => {
-                sendRequest('/panic-toggle', 'POST', { active: true }, 'Protection is ON. Connected users are being logged out.');
-            });
-
-            document.getElementById('disable').addEventListener('click', () => {
-                sendRequest('/panic-toggle', 'POST', { active: false }, 'Protection is OFF. Users can log in again.');
-            });
-
-            document.getElementById('saveFeatures').addEventListener('click', () => {
-                sendRequest('/panic-toggle', 'POST', {
-                    features: {
-                        pdfEditor: featPdfEditor.checked,
-                        fileTransfer: featFileTransfer.checked,
-                        bugReport: featBugReport.checked,
-                        healthCheck: featHealthCheck.checked
-                    }
-                }, 'Feature toggles saved.');
-            });
-
-            document.getElementById('saveBanner').addEventListener('click', () => {
-                const text = bannerText.value.trim();
-                const durationSec = Math.max(0, Math.min(86400, Math.round(Number(bannerDuration.value) || 0)));
-                bannerDuration.value = durationSec;
-                sendRequest('/panic-toggle', 'POST', {
-                    banner: {
-                        level: bannerLevel.value,
-                        text,
-                        durationSec
-                    }
-                }, text ? `Banner saved (${durationSec > 0 ? durationSec + 's' : 'always visible'}).` : 'Banner cleared (no message).');
-            });
-
-            document.getElementById('clearBanner').addEventListener('click', () => {
-                bannerText.value = '';
-                bannerDuration.value = 0;
-                sendRequest('/panic-toggle', 'POST', {
-                    banner: {
-                        level: bannerLevel.value,
-                        text: '',
-                        durationSec: 0
-                    }
-                }, 'Banner cleared.');
-            });
+            document.getElementById('enable').addEventListener('click', () => setProtection(true));
+            document.getElementById('disable').addEventListener('click', () => setProtection(false));
         })();
     </script>
 </body>

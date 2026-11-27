@@ -138,6 +138,12 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    if (themeInput) {
+        themeInput.addEventListener('change', (e) => {
+            triggerInkThemeTransition(e);
+        });
+    }
+
     // Scroll Progress (OPTIMIZED WITH RAF)
     const scrollProgress = document.getElementById('scrollProgress');
     if (scrollProgress) {
