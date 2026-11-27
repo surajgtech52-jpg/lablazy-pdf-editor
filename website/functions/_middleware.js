@@ -5,6 +5,7 @@
 export async function onRequest(context) {
     const { request, next, env } = context;
     const url = new URL(request.url);
+    const clientKey = request.headers.get('CF-Connecting-IP') || 'unknown';
 
     const TOTP_SECRET = env.TOTP_SECRET;
     const PANIC_ADMIN_TOKEN = env.PANIC_ADMIN_TOKEN;
@@ -16,36 +17,20 @@ export async function onRequest(context) {
         });
     }
 
-    // 0. PANIC MODE TOGGLE CHECK & SESSION REVOCATION (EVERY LOCK CYCLE RESETS ALL SESSIONS)
-    let panicEpoch = 'v1';
+    // 0. ADMIN SAFETY SWITCH & CONTROL API (RATE-LIMITED)
     const broadcaster = env.PANIC_BROADCASTER.get(
         env.PANIC_BROADCASTER.idFromName('global-panic')
     );
-    if (url.pathname === '/panic-toggle') {
-        if (request.method !== 'POST' ||
-            request.headers.get('Authorization') !== `Bearer ${PANIC_ADMIN_TOKEN}`) {
-            return new Response('Unauthorized', { status: 401, headers: getSecureHeaders() });
-        }
-        const body = await request.json().catch(() => null);
-        if (!body || typeof body.active !== 'boolean') {
-            return new Response('Expected JSON body: {"active":true|false}', { status: 400, headers: getSecureHeaders() });
-        }
-        const toggleResponse = await broadcaster.fetch('https://panic.internal/toggle', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                active: body.active,
-                clientKey: request.headers.get('CF-Connecting-IP') || 'unknown'
-            })
-        });
-        return new Response(toggleResponse.body, {
-            status: toggleResponse.status,
-            headers: { ...getSecureHeaders(), 'Content-Type': 'application/json' }
-        });
+
+    if (url.pathname === '/panic-toggle' || url.pathname === '/panic-control') {
+        return handleAdminEndpoint(request, url, broadcaster, PANIC_ADMIN_TOKEN, clientKey);
     }
 
     if (url.pathname === '/safety-switch' || url.pathname === '/safety-switch.html') {
-        return next();
+        const res = await next();
+        const out = new Response(res.body, res);
+        out.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return out;
     }
 
     // Static assets and the event stream do not need panic-state or session checks.
@@ -54,10 +39,55 @@ export async function onRequest(context) {
         return next();
     }
 
-    const panicState = await getPanicState(broadcaster);
-    panicEpoch = panicState.epoch;
-    if (!panicState.active) {
-        return next();
+    const scope = getRateLimitScope(url.pathname);
+    const evaluation = await evaluateRequest(broadcaster, clientKey, scope);
+    const config = evaluation.config;
+    const rateLimit = evaluation.rateLimit;
+    const isApi = url.pathname.startsWith('/api/');
+
+    // 0a. RATE LIMIT ENFORCEMENT
+    if (!rateLimit.allowed) {
+        const retryAfter = rateLimit.retryAfterSec || 60;
+        const headers = {
+            ...getSecureHeaders(),
+            'Retry-After': String(retryAfter)
+        };
+        if (isApi) {
+            return new Response(JSON.stringify({
+                error: 'Too many requests. Please slow down.',
+                scope: rateLimit.scope,
+                retryAfterSeconds: retryAfter
+            }), {
+                status: 429,
+                headers: { ...headers, 'Content-Type': 'application/json' }
+            });
+        }
+        return new Response(getStatusPageHtml(
+            'Too Many Requests',
+            `You have exceeded the ${escapeHtml(rateLimit.scope || 'site')} rate limit. Please wait ${retryAfter} seconds before trying again.`,
+            429
+        ), { status: 429, headers });
+    }
+
+    // 0b. PER-FEATURE TOGGLES
+    const featureBlock = checkFeatureControls(url.pathname, config);
+    if (featureBlock) {
+        if (isApi) {
+            return new Response(JSON.stringify({ success: false, error: featureBlock }), {
+                status: 503,
+                headers: { ...getSecureHeaders(), 'Content-Type': 'application/json' }
+            });
+        }
+        return new Response(getStatusPageHtml('Feature Unavailable', featureBlock, 503), {
+            status: 503,
+            headers: getSecureHeaders()
+        });
+    }
+
+    const panicEpoch = config.epoch;
+    if (!config.active) {
+        const response = await next();
+        return injectBannerIfEnabled(response, config.banner);
     }
 
     // 1. LOGOUT ROUTER
@@ -101,7 +131,8 @@ export async function onRequest(context) {
             secureResponse.headers.set('Expires', '0');
             secureResponse.headers.set('Surrogate-Control', 'no-store');
             
-            return new HTMLRewriter().on('head', {
+            const bannerMarkup = buildBannerHtml(config.banner);
+            let rewriter = new HTMLRewriter().on('head', {
                 element(element) {
                     element.append(`<script>
                         // 1. Cross-Tab Auth Synchronization (Zero Network Overhead)
@@ -126,18 +157,34 @@ export async function onRequest(context) {
 
                     </script>`, { html: true });
                 }
-            }).transform(secureResponse);
+            });
+            if (bannerMarkup) {
+                rewriter = rewriter.on('body', {
+                    element(element) {
+                        element.prepend(bannerMarkup, { html: true });
+                    }
+                });
+            }
+            return rewriter.transform(secureResponse);
         }
 
         return secureResponse; 
     }
 
-    // 3. PROCESS LOGIN FORM SUBMISSION
+    // 3. PROCESS LOGIN FORM SUBMISSION (WITH RATE LIMITING)
     if (request.method === 'POST' && request.headers.get('content-type')?.includes('form')) {
         try {
             const formData = await request.formData();
             
             if (formData.has('is_totp_login')) {
+                const preCheck = await recordLoginAttempt(broadcaster, clientKey, 'check');
+                if (!preCheck.allowed) {
+                    return new Response(getLoginHtml(`Too many failed attempts. Try again in ${preCheck.retryAfterSec}s.`), {
+                        status: 429,
+                        headers: { ...getSecureHeaders(), 'Retry-After': String(preCheck.retryAfterSec) }
+                    });
+                }
+
                 // Anti-Brute-Force: Introduce a deliberate 500ms delay to deter rapid automated guessing
                 await new Promise(resolve => setTimeout(resolve, 500));
 
@@ -145,6 +192,7 @@ export async function onRequest(context) {
                 const isValid = await verifyTOTP(authCode, TOTP_SECRET);
 
                 if (isValid) {
+                    await recordLoginAttempt(broadcaster, clientKey, 'success');
                     const newSessionToken = await createSessionToken(panicEpoch, SESSION_SECRET);
                     return new Response('Authenticating...', {
                         status: 302,
@@ -155,9 +203,15 @@ export async function onRequest(context) {
                         }
                     });
                 } else {
-                    return new Response(getLoginHtml('Invalid Code. Access Denied.'), {
-                        status: 401,
-                        headers: getSecureHeaders()
+                    const failRes = await recordLoginAttempt(broadcaster, clientKey, 'fail');
+                    const msg = !failRes.allowed
+                        ? `Too many failed attempts. Locked for ${failRes.retryAfterSec}s.`
+                        : `Invalid Code. Access Denied.${typeof failRes.remainingAttempts === 'number' ? ` (${failRes.remainingAttempts} attempts left)` : ''}`;
+                    return new Response(getLoginHtml(msg), {
+                        status: failRes.allowed ? 401 : 429,
+                        headers: failRes.allowed
+                            ? getSecureHeaders()
+                            : { ...getSecureHeaders(), 'Retry-After': String(failRes.retryAfterSec) }
                     });
                 }
             }
@@ -225,12 +279,224 @@ function isStaticAsset(pathname) {
     return /\.(?:css|js|mjs|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|pdf|webmanifest|xml)$/i.test(pathname);
 }
 
-async function getPanicState(broadcaster) {
-    const response = await broadcaster.fetch('https://panic.internal/state');
+function getRateLimitScope(pathname) {
+    if (pathname.startsWith('/api/upload') || pathname.startsWith('/api/receive') || pathname.startsWith('/api/download')) {
+        return 'upload';
+    }
+    if (pathname.startsWith('/api/report-bug')) {
+        return 'bug_report';
+    }
+    return 'global';
+}
+
+async function handleAdminEndpoint(request, url, broadcaster, adminToken, clientKey) {
+    const preCheckRes = await broadcaster.fetch('https://panic.internal/admin-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'check', ip: clientKey })
+    });
+    const preCheck = await preCheckRes.json();
+    if (!preCheck.allowed) {
+        return new Response(JSON.stringify({
+            error: `Too many failed attempts. Try again in ${preCheck.retryAfterSec}s.`,
+            retryAfterSeconds: preCheck.retryAfterSec
+        }), {
+            status: 429,
+            headers: {
+                ...getSecureHeaders(),
+                'Content-Type': 'application/json',
+                'Retry-After': String(preCheck.retryAfterSec)
+            }
+        });
+    }
+
+    const authHeader = request.headers.get('Authorization') || '';
+    const expectedHeader = `Bearer ${adminToken}`;
+    if (!constantTimeCompare(authHeader, expectedHeader)) {
+        const failRes = await broadcaster.fetch('https://panic.internal/admin-auth', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'fail', ip: clientKey })
+        });
+        const failData = await failRes.json();
+        const status = failData.allowed ? 401 : 429;
+        const headers = { ...getSecureHeaders(), 'Content-Type': 'application/json' };
+        if (!failData.allowed && failData.retryAfterSec) {
+            headers['Retry-After'] = String(failData.retryAfterSec);
+        }
+        return new Response(JSON.stringify({
+            error: failData.allowed
+                ? `Unauthorized.${typeof failData.remainingAttempts === 'number' ? ` (${failData.remainingAttempts} attempts left)` : ''}`
+                : `Too many failed attempts. Locked for ${failData.retryAfterSec}s.`,
+            remainingAttempts: failData.remainingAttempts,
+            retryAfterSeconds: failData.retryAfterSec
+        }), { status, headers });
+    }
+
+    await broadcaster.fetch('https://panic.internal/admin-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'success', ip: clientKey })
+    });
+
+    if (url.pathname === '/panic-toggle') {
+        if (request.method !== 'POST') {
+            return new Response(JSON.stringify({ error: 'Method not allowed' }), {
+                status: 405,
+                headers: { ...getSecureHeaders(), 'Content-Type': 'application/json' }
+            });
+        }
+        const body = await request.json().catch(() => null);
+        if (!body || typeof body.active !== 'boolean') {
+            return new Response(JSON.stringify({ error: 'Expected JSON body: {"active":true|false}' }), {
+                status: 400,
+                headers: { ...getSecureHeaders(), 'Content-Type': 'application/json' }
+            });
+        }
+        const toggleResponse = await broadcaster.fetch('https://panic.internal/toggle', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ active: body.active, clientKey })
+        });
+        return new Response(toggleResponse.body, {
+            status: toggleResponse.status,
+            headers: { ...getSecureHeaders(), 'Content-Type': 'application/json' }
+        });
+    }
+
+    if (request.method === 'GET') {
+        const stateRes = await broadcaster.fetch('https://panic.internal/control-state');
+        const payload = await stateRes.json();
+        return new Response(JSON.stringify({ ...payload, clientIp: clientKey }), {
+            status: stateRes.status,
+            headers: { ...getSecureHeaders(), 'Content-Type': 'application/json' }
+        });
+    }
+
+    if (request.method === 'POST') {
+        const body = await request.json().catch(() => null);
+        if (!body || typeof body !== 'object') {
+            return new Response(JSON.stringify({ error: 'Invalid JSON body' }), {
+                status: 400,
+                headers: { ...getSecureHeaders(), 'Content-Type': 'application/json' }
+            });
+        }
+        const updateRes = await broadcaster.fetch('https://panic.internal/control-update', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...body, clientKey })
+        });
+        return new Response(updateRes.body, {
+            status: updateRes.status,
+            headers: { ...getSecureHeaders(), 'Content-Type': 'application/json' }
+        });
+    }
+
+    return new Response(JSON.stringify({ error: 'Method not allowed' }), {
+        status: 405,
+        headers: { ...getSecureHeaders(), 'Content-Type': 'application/json' }
+    });
+}
+
+async function evaluateRequest(broadcaster, ip, scope) {
+    const response = await broadcaster.fetch('https://panic.internal/evaluate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ip, scope })
+    });
     if (!response.ok) {
         throw new Error('Panic broadcaster state unavailable');
     }
     return response.json();
+}
+
+async function recordLoginAttempt(broadcaster, ip, action) {
+    const response = await broadcaster.fetch('https://panic.internal/login-attempt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ip, action })
+    });
+    if (!response.ok) {
+        return { allowed: true };
+    }
+    return response.json();
+}
+
+function checkFeatureControls(pathname, config) {
+    const features = config.features || {};
+    if (features.healthCheck === false && pathname === '/api/health') {
+        return 'Health check endpoint is temporarily disabled.';
+    }
+    if (features.bugReport === false && pathname === '/api/report-bug') {
+        return 'Bug reporting is temporarily disabled.';
+    }
+    if (features.fileTransfer === false && (
+        pathname === '/sharedrop' ||
+        pathname === '/sharedrop.html' ||
+        pathname.startsWith('/api/upload') ||
+        pathname.startsWith('/api/receive') ||
+        pathname.startsWith('/api/download')
+    )) {
+        return 'File transfer (ShareDrop) is temporarily disabled.';
+    }
+    if (features.pdfEditor === false && (pathname === '/' || pathname === '/index.html')) {
+        return 'The PDF editor is temporarily disabled.';
+    }
+    return null;
+}
+
+function buildBannerHtml(banner) {
+    const text = typeof banner?.text === 'string' ? banner.text.trim() : '';
+    if (!banner || !banner.enabled || !text) return '';
+    const palette = {
+        info: { bg: '#1e3a8a', border: '#3b82f6', text: '#eff6ff' },
+        warning: { bg: '#78350f', border: '#f59e0b', text: '#fffbeb' },
+        critical: { bg: '#7f1d1d', border: '#ef4444', text: '#fef2f2' }
+    }[banner.level] || { bg: '#1e3a8a', border: '#3b82f6', text: '#eff6ff' };
+    const durationSec = Number.isFinite(Number(banner.durationSec)) ? Math.max(0, Math.round(Number(banner.durationSec))) : 0;
+    const timerScript = durationSec > 0
+        ? `<script>(function(){setTimeout(function(){var el=document.getElementById('site-control-banner');if(el&&el.parentNode){el.parentNode.removeChild(el);}},${durationSec * 1000});})();</script>`
+        : '';
+    return `<div id="site-control-banner" role="status" style="position:relative;z-index:99999;padding:10px 16px;text-align:center;font-family:system-ui,sans-serif;font-size:14px;font-weight:600;background:${palette.bg};color:${palette.text};border-bottom:2px solid ${palette.border};">${escapeHtml(text)}</div>${timerScript}`;
+}
+
+function injectBannerIfEnabled(response, banner) {
+    const contentType = response.headers.get('content-type') || '';
+    const markup = buildBannerHtml(banner);
+    if (!markup || !contentType.includes('text/html')) {
+        return response;
+    }
+    return new HTMLRewriter().on('body', {
+        element(element) {
+            element.prepend(markup, { html: true });
+        }
+    }).transform(response);
+}
+
+function getStatusPageHtml(title, message, statusCode) {
+    return `<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>${escapeHtml(title)}</title>
+    <style>
+        :root { color-scheme: dark; font-family: system-ui, sans-serif; }
+        body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0f172a; color: #f8fafc; padding: 1.5rem; }
+        main { max-width: 460px; width: 100%; background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 2rem; text-align: center; box-shadow: 0 20px 40px rgba(0,0,0,0.4); }
+        .code { display: inline-block; padding: 0.25rem 0.65rem; border-radius: 999px; background: rgba(239, 68, 68, 0.15); color: #fca5a5; font-size: 0.8rem; font-weight: 700; margin-bottom: 0.75rem; }
+        h1 { margin: 0 0 0.75rem; font-size: 1.5rem; }
+        p { margin: 0; color: #cbd5e1; line-height: 1.6; }
+    </style>
+</head>
+<body>
+    <main>
+        <div class="code">HTTP ${escapeHtml(String(statusCode))}</div>
+        <h1>${escapeHtml(title)}</h1>
+        <p>${escapeHtml(message)}</p>
+    </main>
+</body>
+</html>`;
 }
 
 async function createSessionToken(epoch, secret) {
